@@ -6,6 +6,11 @@ versioned on its own SemVer line.
 
 ## [Unreleased]
 
+> **Release order:** works against any openwop-app server, before or after the release that requires a reason on a forced release (openwop-app #7386). An older server ignores the new field.
+
+### Changed
+- **`openwop crm suppressions remove --force true` says why the address was on the list.** It takes `--reason unsubscribed|bounced|complaint|manual`, the reason you were shown, and sends it. Without `--reason` it reads the suppression list first, prints the reason the entry shows (on stderr) and sends that, so existing scripts keep working. If the list cannot be read, nothing is released. When the entry has changed since (`409 suppression_changed`), it prints what the entry says now and exits 2. As before, it releases the workspace-wide email entry only.
+
 ## [3.0.0] — 2026-11-25 — v2 only
 
 > **Release order:** needs a host that serves OpenWOP protocol major 2 (app.openwop.dev has served only major 2 since 2026-10-03), and a pack registry that publishes a v2 tree (`endpoints.v2`). Against a host that serves only major 1, every command now stops with a message instead of sending `/v1/…`. **This is a breaking change.**

@@ -71,6 +71,10 @@ export interface CommandSpec {
   text?: boolean;
   /** Extra notice printed to stderr before the request (e.g. a secret-reveal warning). */
   notice?: string;
+  /** Edit the query just before the request (routeKit `prepare`). */
+  prepare?: RouteCmd['prepare'];
+  /** A clearer error for a known refusal (routeKit `explain`). */
+  explain?: RouteCmd['explain'];
 }
 
 interface ParsedField { key: string; flag: string; type: string; required: boolean }
@@ -141,6 +145,8 @@ export function toRouteCmd(spec: CommandSpec): RouteCmd {
     ...(spec.list ? { table: { key: spec.list.key, columns: spec.list.columns, empty: spec.list.empty ?? 'None.', anyArray: true } } : {}),
     ...(spec.rmw ? { rmw: { from: spec.rmw, pick: (body: any) => (rmwKey ? body?.[rmwKey] : body) } } : {}),
     ...(spec.notice !== undefined ? { notice: spec.notice } : {}),
+    ...(spec.prepare ? { prepare: spec.prepare } : {}),
+    ...(spec.explain ? { explain: spec.explain } : {}),
     rawText: true, // every spec, as before — `text` only documents the route
     noContent: spec.method === 'DELETE' ? 'Deleted.' : 'Done (HTTP {status}).',
     validateFirst: true,
