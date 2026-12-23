@@ -12,10 +12,50 @@
  * an approval (a steward decides it), the lead score is computed host-side on
  * read, and segment membership is evaluated live by the host.
  */
+import type { Ctx } from '../context.js';
+import { requestJson } from '../api.js';
+import { CliError, errorEnvelope, type HttpError } from '../errors.js';
+import { writeLine } from '../io.js';
 import type { CommandSpec } from './resourceCommands.js';
 import { CRM_ORG_SPECS, CRM_ORG_INTRO } from './crmOrg.js';
 
 const C = '/host/openwop-app/crm';
+
+/**
+ * A forced release names the reason the person was shown (openwop-app ADR 0655),
+ * so the host can refuse when the entry has changed since. Without `--reason`,
+ * read the entry and send what it says now; an older host ignores the field.
+ *
+ * The command releases the workspace-wide email entry only: an older host would
+ * ignore a client or channel and release THAT entry instead, so neither is a flag.
+ */
+async function showReleasedReason(ctx: Ctx, [email = '']: string[], query: URLSearchParams): Promise<void> {
+  if (query.get('force') !== 'true' || query.has('reason')) return;
+  const { body } = await requestJson(ctx, `${C}/suppressions`);
+  if (!Array.isArray(body?.suppressions)) {
+    throw new CliError('Could not read the suppression list to see why this address is on it. Nothing was released. Pass --reason.', 1);
+  }
+  const address = email.trim().toLowerCase();
+  const row = body.suppressions.find((r: any) => typeof r?.email === 'string' && r.email.trim().toLowerCase() === address
+    && (r.channel ?? 'email') === 'email' && !r.senderOrgId);
+  if (!row) {
+    // Nothing was seen, so nothing may be forced: the host answers for the address as it is.
+    query.delete('force');
+    writeLine(ctx.io.stderr, `No workspace-wide email entry for ${address}.`);
+    return;
+  }
+  if (typeof row.reason !== 'string' || !row.reason) {
+    throw new CliError(`The entry for ${address} shows no reason. Nothing was released. Pass --reason.`, 1);
+  }
+  query.set('reason', row.reason);
+  writeLine(ctx.io.stderr, `Releasing ${address}: the entry says "${row.reason}".`);
+}
+
+function explainChangedSuppression(err: HttpError, [email = '']: string[]): CliError | undefined {
+  const { details } = errorEnvelope(err.body);
+  if (err.status !== 409 || details?.reason !== 'suppression_changed' || typeof details.current !== 'string') return undefined;
+  return new CliError(`The entry for ${email} has changed: it now says "${details.current}". Nothing was released.\n  To release it as it is now, run this again with --reason ${details.current}.`);
+}
 
 const CRM_TENANT_SPECS: CommandSpec[] = [
   // ── Contacts (beyond list/get/create/update/delete/triage) ──
@@ -56,7 +96,7 @@ const CRM_TENANT_SPECS: CommandSpec[] = [
   { cmd: ['suppressions', 'list'], method: 'GET', route: `${C}/suppressions`, summary: 'List suppressed addresses.', list: { key: 'suppressions', columns: ['email', 'reason', 'actor', 'at'], empty: 'No suppressions.' } },
   { cmd: ['suppressions', 'summary'], method: 'GET', route: `${C}/suppressions/summary`, summary: 'Suppression counts by cause (no addresses).' },
   { cmd: ['suppressions', 'add'], method: 'POST', route: `${C}/suppressions`, summary: 'Suppress an address.', body: ['email!', 'reason', 'note'] },
-  { cmd: ['suppressions', 'remove'], method: 'DELETE', route: `${C}/suppressions/:email`, summary: 'Lift a suppression (--force true for bounce/complaint/unsubscribe rows).', query: ['force:bool'], confirm: true },
+  { cmd: ['suppressions', 'remove'], method: 'DELETE', route: `${C}/suppressions/:email`, summary: 'Lift a workspace-wide email suppression (--force true for bounce/complaint/unsubscribe rows; --reason is what the entry says, looked up when left out).', query: ['force:bool', 'reason'], confirm: true, prepare: showReleasedReason, explain: explainChangedSuppression },
 
   // ── Gmail → CRM activity sync ──
   { cmd: ['gmail-sync', 'list'], method: 'GET', route: `${C}/gmail-sync`, summary: 'List your Gmail syncs in an org.', query: ['orgId!'], list: { key: 'syncs', columns: ['syncId', 'connectionId', 'status', 'cadence'], empty: 'No Gmail syncs.' } },

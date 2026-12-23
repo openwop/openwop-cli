@@ -122,6 +122,13 @@ export interface RouteCmd {
    * field the current document already holds is not required again).
    */
   validateFirst?: boolean;
+  /**
+   * Runs after every check and the `--yes` gate, just before the request: may
+   * read the host and edit the query (e.g. fill a flag the user left out).
+   */
+  prepare?: (ctx: Ctx, positionals: string[], query: URLSearchParams) => Promise<void>;
+  /** A clearer error for a refusal this command knows; `undefined` keeps the default. */
+  explain?: (err: HttpError, positionals: string[], query: URLSearchParams) => CliError | undefined;
 }
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -340,7 +347,6 @@ export async function runRoute(ctx: Ctx, group: string, cmd: RouteCmd, argv: str
     else if (Array.isArray(c)) c.forEach((x) => qs.append(f.key, String(x)));
     else qs.set(f.key, c !== null && typeof c === 'object' ? JSON.stringify(c) : String(c));
   }
-  const url = qs.size ? `${path}${path.includes('?') ? '&' : '?'}${qs.toString()}` : path;
 
   const confirm = cmd.confirm ?? cmd.method === 'DELETE';
   const gate = () => { if (confirm && !options.yes) throw new CliError(MSG.refusal(cmd.words, positionals), 2); };
@@ -385,6 +391,11 @@ export async function runRoute(ctx: Ctx, group: string, cmd: RouteCmd, argv: str
     if (isWrite && body && Object.keys(body).length === 0 && cmd.emptyBody === false) body = undefined;
   }
 
+  if (cmd.prepare) {
+    try { await cmd.prepare(ctx, positionals, qs); } catch (err) { throw err instanceof HttpError ? hostError(err) : err; }
+  }
+  const url = qs.size ? `${path}${path.includes('?') ? '&' : '?'}${qs.toString()}` : path;
+
   if (cmd.notice !== undefined) writeLine(ctx.io.stderr, cmd.notice);
   try {
     const res = await requestJson(ctx, url, { method: cmd.method, ...(body !== undefined ? { body } : {}), ...(cmd.anonymous ? { auth: false } : {}) });
@@ -395,7 +406,7 @@ export async function runRoute(ctx: Ctx, group: string, cmd: RouteCmd, argv: str
       render(ctx, { ...cmd, method: 'GET' }, positionals, err.status, err.body);
       return 1;
     }
-    if (err instanceof HttpError) throw hostError(err);
+    if (err instanceof HttpError) throw cmd.explain?.(err, positionals, qs) ?? hostError(err);
     throw err;
   }
 }

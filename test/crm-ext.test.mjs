@@ -149,12 +149,82 @@ describe('crm fields / segments / suppressions / gmail-sync', () => {
   it('suppressions add / remove (email URL-encoded, --force) / summary', async () => {
     let r = await run(['crm', 'suppressions', 'add', '--email', 'a@b.co', '--reason', 'manual'], {}, 201);
     assert.deepEqual(r.calls[0].body, { email: 'a@b.co', reason: 'manual' });
-    r = await run(['crm', 'suppressions', 'remove', 'a+x@b.co', '--force', 'true', '--yes'], { removed: true });
+    r = await run(['crm', 'suppressions', 'remove', 'a+x@b.co', '--force', 'true', '--reason', 'bounced', '--yes'], { removed: true });
+    assert.equal(r.calls.length, 1, 'a given --reason needs no lookup');
     assert.equal(r.calls[0].method, 'DELETE');
     assert.equal(r.calls[0].url.pathname, `${C}/suppressions/a%2Bx%40b.co`);
     assert.equal(r.calls[0].url.searchParams.get('force'), 'true');
+    assert.equal(r.calls[0].url.searchParams.get('reason'), 'bounced');
     r = await run(['crm', 'suppressions', 'summary'], { summary: {} });
     assert.equal(r.calls[0].url.pathname, `${C}/suppressions/summary`);
+  });
+
+  describe('suppressions remove --force without --reason', () => {
+    const rows = [
+      { email: 'a@b.co', channel: 'email', senderOrgId: 'org1', reason: 'complaint' },
+      { email: 'a@b.co', channel: 'sms', reason: 'manual' },
+      { email: 'a@b.co', channel: 'email', reason: 'bounced' },
+      { email: 'old@b.co', reason: 'unsubscribed' }, // a row with no channel is an email row
+      { email: 'client@b.co', channel: 'email', senderOrgId: 'org1', reason: 'complaint' },
+      { email: 'blank@b.co', channel: 'email' },
+    ];
+    const release = async (email, { list = { suppressions: rows }, listStatus = 200, reply = { removed: true }, status = 200, flags = ['--force', 'true', '--yes'], pre = [] } = {}) => {
+      const cap = capture();
+      const calls = [];
+      const fetchImpl = async (url, init) => {
+        const method = init?.method ?? 'GET';
+        calls.push({ url: new URL(url), method });
+        return method === 'GET' ? jsonResponse(list, listStatus) : jsonResponse(reply, status);
+      };
+      const code = await runCli([...pre, 'crm', 'suppressions', 'remove', email, ...flags], opts(fetchImpl, cap));
+      return { code, cap, calls, deletes: calls.filter((c) => c.method === 'DELETE') };
+    };
+
+    it('sends and prints the reason the workspace-wide email entry shows', async () => {
+      const r = await release(' A@B.co', { pre: ['--json'] });
+      assert.equal(r.code, 0, r.cap.stderr);
+      assert.equal(r.calls[0].url.pathname, `${C}/suppressions`);
+      assert.equal(r.deletes[0].url.search, '?force=true&reason=bounced');
+      assert.match(r.cap.stderr, /a@b\.co: the entry says "bounced"/);
+      assert.deepEqual(JSON.parse(r.cap.stdout), { removed: true });
+      assert.equal((await release('old@b.co')).deletes[0].url.searchParams.get('reason'), 'unsubscribed');
+    });
+
+    it('forces nothing when there is no such entry', async () => {
+      const r = await release('client@b.co', { reply: { removed: false } });
+      assert.equal(r.code, 0);
+      assert.equal(r.deletes[0].url.search, '');
+      assert.match(r.cap.stderr, /No workspace-wide email entry for client@b\.co/);
+      assert.match(r.cap.stdout, /"removed": false/);
+    });
+
+    it('releases nothing when the reason cannot be read', async () => {
+      for (const [email, o, code] of [['a@b.co', { list: { error: 'forbidden', message: 'No.' }, listStatus: 403 }, 4], ['a@b.co', { list: {} }, 1], ['blank@b.co', {}, 1]]) {
+        const r = await release(email, o);
+        assert.equal(r.code, code, r.cap.stderr);
+        assert.equal(r.deletes.length, 0);
+      }
+    });
+
+    it('reads nothing without --force or --yes', async () => {
+      const plain = await release('a@b.co', { flags: ['--yes'] });
+      assert.deepEqual(plain.calls.map((c) => c.method), ['DELETE']);
+      assert.equal(plain.deletes[0].url.search, '');
+      const unconfirmed = await release('a@b.co', { flags: ['--force', 'true'] });
+      assert.equal(unconfirmed.code, 2);
+      assert.equal(unconfirmed.calls.length, 0);
+    });
+
+    it('409 suppression_changed says what the entry is now and exits non-zero', async () => {
+      const r = await release('a@b.co', { status: 409, reply: { error: 'conflict', message: 'Changed.', details: { reason: 'suppression_changed', current: 'complaint' } } });
+      assert.equal(r.code, 2);
+      assert.equal(r.cap.stdout, '');
+      assert.match(r.cap.stderr, /now says "complaint"\. Nothing was released/);
+      assert.match(r.cap.stderr, /--reason complaint/);
+      const other = await release('a@b.co', { status: 409, reply: { error: 'conflict', message: 'Busy.' } });
+      assert.equal(other.code, 2);
+      assert.match(other.cap.stderr, /HTTP 409 conflict: Busy\./);
+    });
   });
 
   it('gmail-sync update / sync-now / delete', async () => {
