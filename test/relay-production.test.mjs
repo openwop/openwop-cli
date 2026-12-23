@@ -53,7 +53,8 @@ function mockHost(script = {}) {
     switch (path) {
       case '/relay/register': return json(201, HOST.register.body);
       case '/relay/activate': return json(200, { ...HOST.activate.body, deviceToken: token });
-      case '/device/heartbeat': return json(200, HOST.heartbeat.body);
+      // The recorded date is in the past by now: a case that wants a rotation says so itself.
+      case '/device/heartbeat': return json(200, { ...HOST.heartbeat.body, rotateAfter: '9999-01-01T00:00:00.000Z' });
       case '/device/rotate': token = 'dtok_B'; return json(200, { ...HOST.rotate.body, deviceToken: 'dtok_B' });
       case '/device/outbound': return json(200, { relayId: 'r', messages: queue.slice() });
       case '/device/ack': {
